@@ -3112,7 +3112,70 @@ document.addEventListener('DOMContentLoaded',()=>{
     startApp();
   }
 });
+// === تحديث التزامن للعمل الجماعي (Concurrency Update) ===
+let _fullSync = false;
 
+// تفعيل الحفظ الشامل في حالة رفع ملف اكسل فقط
+const _origImportExcel = importExcel;
+importExcel = function(e) {
+    _fullSync = true;
+    _origImportExcel(e);
+};
+
+// تعديل دالة الحفظ لترسل السجلات المعدلة فقط
+async function saveToSheets(){
+  if(_sv){_qt=true;return;} _sv=true; setSBar('warn','⏳ جاري الحفظ...');
+  try{
+    const cols=(DB.columns||[]).filter(c=>!String(c).startsWith('_'));
+
+    let actionName = 'updateBatch';
+    // استخراج السجلات التي تم العمل عليها في هذه الجلسة فقط
+    let recordsToSend = DB.records.filter(r => r._modified || r._created);
+
+    if (_fullSync) {
+      actionName = 'saveAll';
+      recordsToSend = DB.records;
+    }
+
+    if(recordsToSend.length === 0 && !_fullSync){
+        await fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action:'saveCfg',cfg:CFG})});
+        _us=false; setSBar('ok','✅ إعدادات محفوظة — '+new Date().toLocaleTimeString('ar-IQ'));
+        setTimeout(()=>setSBar('','جاهز'),4000);
+        _sv=false; return;
+    }
+
+    const[r1,r2]=await Promise.all([
+      fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action: actionName, records: recordsToSend, columns: cols})}),
+      fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action:'saveCfg',cfg:CFG})})
+    ]);
+
+    const d=await r1.json(); if(d.error) throw new Error(d.error);
+
+    _fullSync = false;
+    _us=false; setSBar('ok','✅ محفوظ — '+new Date().toLocaleTimeString('ar-IQ'));
+    setTimeout(()=>setSBar('','جاهز'),4000);
+  }catch(e){setSBar('err','❌ فشل الحفظ: '+e.message);}
+  finally{_sv=false; if(_qt){_qt=false; saveToSheets();}}
+}
+
+// تعديل دالة الحذف لتقوم بالحذف المباشر بدون المساس بشغل الآخرين
+deleteSelected = async function(ctx){
+  const ids = getSelected(ctx);
+  if(!ids.length){ toast('لم تحدد أي سجل',true); return; }
+  if(!confirm(`هل تريد حذف ${ids.length} سجل؟`)) return;
+
+  const namesToDelete = DB.records.filter(r=>ids.includes(r._id)).map(r=>r['الاسم الرباعي']);
+  DB.records = DB.records.filter(r=>!ids.includes(r._id));
+
+  try {
+     setSBar('warn','⏳ جاري الحذف من القاعدة...');
+     await fetch(SHEETS_API, {method:'POST', body:JSON.stringify({action:'deleteBatch', names: namesToDelete})});
+     setSBar('ok','✅ تم الحذف بنجاح');
+     setTimeout(()=>setSBar('','جاهز'),4000);
+  } catch(e) {}
+
+  refreshAll(); toast(`✅ تم حذف ${ids.length} سجل`);
+}
 </script>
 </body>
 </html>
