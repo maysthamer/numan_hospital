@@ -2474,7 +2474,7 @@ function saveRec(){
     toast('✅ تم حفظ التعديلات');
   } else {
     const newId=Date.now();
-    const rec={...data,_id:newId,_active:INACTIVE.includes(data['حالة الموظف'])?'0':'1',_created:now,_modified:now};
+    const rec={...data,_id:newId,_uid:makeRecordUid(),_active:INACTIVE.includes(data['حالة الموظف'])?'0':'1',_created:now,_modified:now};
     rec['تاريخ تعديل البيانات']=now;
     DB.records.push(rec);
     toast('✅ تم الإضافة');
@@ -2603,6 +2603,14 @@ function editTadTitle(prof,tad,deg,idx){
 // ============================================================
 const SHEETS_API='https://script.google.com/macros/s/AKfycbzq8hCeD42_RrHBUo5qGT3ERSlB4qosWhhHi32q9xuHJOUH-RrJkPxsPWoupnpoWKeoIQ/exec';
 let _sv=false,_qt=false,_us=false,_st=null;
+
+// معرّف ثابت لا يتغير عند تعديل الاسم أو تحريك الصفوف في Google Sheets.
+function makeRecordUid(){
+  if(window.crypto && typeof window.crypto.randomUUID==='function'){
+    return 'EMP-'+window.crypto.randomUUID();
+  }
+  return 'EMP-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
+}
 
 function setSBar(cls,msg){
   const b=document.getElementById('sbar'),d=document.getElementById('sdot'),s=document.getElementById('sstat');
@@ -3137,6 +3145,20 @@ async function saveToSheets(){
       recordsToSend = DB.records;
     }
 
+    // السجل الجديد فقط يحصل على معرّف من الموقع؛ السجلات القديمة يأخذها السيرفر
+    // في أول تحميل حتى لا نربط معرّفاً جديداً بصف قديم بصورة خاطئة.
+    recordsToSend.forEach(r=>{
+      if(!r._uid && r._created) r._uid=makeRecordUid();
+    });
+
+    // لا نمسح علامة التعديل إذا حدث تعديل أحدث أثناء انتظار رد السيرفر.
+    const sentState = new Map(
+      recordsToSend.map(r=>[
+        r._uid || ('legacy-'+r._id),
+        String(r._modified||'')+'|'+String(r._created||'')
+      ])
+    );
+
     if(recordsToSend.length === 0 && !_fullSync){
         await fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action:'saveCfg',cfg:CFG})});
         _us=false; setSBar('ok','✅ إعدادات محفوظة — '+new Date().toLocaleTimeString('ar-IQ'));
@@ -3145,11 +3167,25 @@ async function saveToSheets(){
     }
 
     const[r1,r2]=await Promise.all([
-      fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action: actionName, records: recordsToSend, columns: cols})}),
+      fetch(SHEETS_API,{method:'POST',body:JSON.stringify({
+        action:actionName,
+        records:recordsToSend,
+        columns:cols,
+        confirmFullSync:actionName==='saveAll'
+      })}),
       fetch(SHEETS_API,{method:'POST',body:JSON.stringify({action:'saveCfg',cfg:CFG})})
     ]);
 
     const d=await r1.json(); if(d.error) throw new Error(d.error);
+
+    DB.records.forEach(r=>{
+      const before=sentState.get(r._uid || ('legacy-'+r._id));
+      const current=String(r._modified||'')+'|'+String(r._created||'');
+      if(before!==undefined && before===current){
+        r._modified='';
+        r._created='';
+      }
+    });
 
     _fullSync = false;
     _us=false; setSBar('ok','✅ محفوظ — '+new Date().toLocaleTimeString('ar-IQ'));
@@ -3164,15 +3200,29 @@ deleteSelected = async function(ctx){
   if(!ids.length){ toast('لم تحدد أي سجل',true); return; }
   if(!confirm(`هل تريد حذف ${ids.length} سجل؟`)) return;
 
-  const namesToDelete = DB.records.filter(r=>ids.includes(r._id)).map(r=>r['الاسم الرباعي']);
+  const selectedRecords = DB.records.filter(r=>ids.includes(r._id));
+  const uidsToDelete = selectedRecords.map(r=>r._uid).filter(Boolean);
+  // احتياط مؤقت للسجلات القديمة قبل أول إعادة تحميل بعد تحديث Apps Script.
+  const namesToDelete = selectedRecords.filter(r=>!r._uid).map(r=>r['الاسم الرباعي']);
   DB.records = DB.records.filter(r=>!ids.includes(r._id));
 
   try {
      setSBar('warn','⏳ جاري الحذف من القاعدة...');
-     await fetch(SHEETS_API, {method:'POST', body:JSON.stringify({action:'deleteBatch', names: namesToDelete})});
+     const response=await fetch(SHEETS_API, {method:'POST', body:JSON.stringify({
+       action:'deleteBatch',
+       uids:uidsToDelete,
+       names:namesToDelete
+     })});
+     const result=await response.json();
+     if(result.error) throw new Error(result.error);
      setSBar('ok','✅ تم الحذف بنجاح');
      setTimeout(()=>setSBar('','جاهز'),4000);
-  } catch(e) {}
+  } catch(e) {
+     setSBar('err','❌ فشل الحذف: '+e.message);
+     await reloadSheets();
+     toast('تعذر الحذف وتمت إعادة تحميل البيانات',true);
+     return;
+  }
 
   refreshAll(); toast(`✅ تم حذف ${ids.length} سجل`);
 }
