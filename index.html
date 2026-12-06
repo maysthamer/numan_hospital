@@ -526,6 +526,18 @@ th .si{font-size:10px;margin-right:3px;opacity:.7}
 <!-- ===== DB MANAGER ===== -->
 <div class="pg" id="pg-dbmgr">
   <div style="font-size:18px;font-weight:900;color:var(--navy);margin-bottom:14px">🗄 إدارة قاعدة البيانات</div>
+  <div class="card" style="margin-bottom:14px;border-top:3px solid var(--sky)">
+    <div class="card-hdr">🔗 رابط الربط بـ Google Sheet</div>
+    <div class="card-body">
+      <p style="font-size:12px;color:var(--muted);margin-bottom:8px">الصقي رابط تطبيق الويب من Apps Script (ينتهي بـ /exec). الرابط ينحفظ بهذا المتصفح فقط، فأدخليه مرة على كل جهاز.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="text" id="apiUrlInp" dir="ltr" placeholder="https://script.google.com/macros/s/.../exec" style="flex:1;min-width:260px;padding:8px 10px;border:1.5px solid var(--border);border-radius:7px;font-size:13px;font-family:monospace">
+        <button class="btn btn-ghost" onclick="testApiUrl()">🔌 اختبار الاتصال</button>
+        <button class="btn btn-green" onclick="saveApiUrl()">💾 حفظ وإعادة التحميل</button>
+      </div>
+      <div id="apiUrlMsg" style="font-size:13px;margin-top:8px;font-weight:700"></div>
+    </div>
+  </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
     <div class="card">
       <div class="card-hdr">📤 تصدير</div>
@@ -2601,7 +2613,11 @@ function editTadTitle(prof,tad,deg,idx){
 // ============================================================
 // GOOGLE SHEETS + LOGIN + ALL FEATURES
 // ============================================================
-const SHEETS_API='https://script.google.com/macros/s/AKfycbwFiNWbCKZ-f2KcUPXCiewrCaAB-VkF_8CRQTke3zoS9U4WvOBqAP3Z6UwH3wNqcD-mBw/exec';
+let SHEETS_API=(function(){try{return localStorage.getItem('hmsApiUrl')||'';}catch(e){return '';}})();
+function noApiUrl(){
+  setSBar('err','❌ رابط الربط غير مضبوط — ادخلي الرابط من: إدارة قاعدة البيانات');
+  return true;
+}
 let _sv=false,_qt=false,_us=false,_st=null;
 
 // معرّف ثابت لا يتغير عند تعديل الاسم أو تحريك الصفوف في Google Sheets.
@@ -2620,6 +2636,7 @@ function setSBar(cls,msg){
 }
 
 async function loadFromSheets(){
+  if(!SHEETS_API){ noApiUrl(); return; }
   setSBar('','⏳ جاري التحميل من Google Sheets...');
   try{
     const[r1,r2]=await Promise.all([
@@ -2687,6 +2704,29 @@ function manualSave(){clearTimeout(_st);saveToSheets();}
 async function reloadSheets(){await loadFromSheets();typeof refreshAll==='function'&&refreshAll();}
 window.addEventListener('beforeunload',e=>{if(_us){e.preventDefault();e.returnValue='';}});
 setInterval(()=>{if(_us)saveToSheets();},300000);
+
+// ── رابط الربط (إدارة قاعدة البيانات) ──
+function apiUrlMsg(t,ok){const e=document.getElementById('apiUrlMsg');if(e){e.textContent=t;e.style.color=ok?'var(--green)':'var(--red)';}}
+function validApiUrl(u){return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u);}
+async function testApiUrl(){
+  const u=(document.getElementById('apiUrlInp').value||'').trim();
+  if(!validApiUrl(u)){apiUrlMsg('❌ الرابط غير صحيح. لازم يبدأ بـ https://script.google.com/macros/s/ وينتهي بـ /exec',false);return false;}
+  apiUrlMsg('⏳ جاري الاختبار...',true);
+  try{
+    const r=await fetch(u+'?action=getCfg');
+    const d=await r.json();
+    if(d.error) throw new Error(d.error);
+    if(!('cfg' in d)) throw new Error('الرد مو من سكربت بنك المعلومات');
+    apiUrlMsg('✅ الاتصال شغال',true); return true;
+  }catch(e){apiUrlMsg('❌ فشل الاتصال: '+e.message+' — تأكدي إن النشر "أي شخص" وإنك نسخت الرابط الجديد',false);return false;}
+}
+async function saveApiUrl(){
+  if(!(await testApiUrl())) return;
+  try{localStorage.setItem('hmsApiUrl',document.getElementById('apiUrlInp').value.trim());}catch(e){toast('تعذر الحفظ بالمتصفح',true);return;}
+  toast('✅ تم حفظ الرابط، جاري إعادة التحميل');
+  setTimeout(()=>location.reload(),800);
+}
+document.addEventListener('DOMContentLoaded',()=>{const i=document.getElementById('apiUrlInp');if(i)i.value=SHEETS_API||'';});
 
 // ── LOGIN ──
 function doLogin(){
@@ -3132,6 +3172,7 @@ importExcel = function(e) {
 
 // تعديل دالة الحفظ لترسل السجلات المعدلة فقط
 async function saveToSheets(){
+  if(!SHEETS_API){ noApiUrl(); return; }
   if(_sv){_qt=true;return;} _sv=true; setSBar('warn','⏳ جاري الحفظ...');
   try{
     const cols=(DB.columns||[]).filter(c=>!String(c).startsWith('_'));
@@ -3198,6 +3239,7 @@ async function saveToSheets(){
 deleteSelected = async function(ctx){
   const ids = getSelected(ctx);
   if(!ids.length){ toast('لم تحدد أي سجل',true); return; }
+  if(!SHEETS_API){ noApiUrl(); toast('ادخلي رابط الربط أولاً من إدارة قاعدة البيانات',true); return; }
   if(!confirm(`هل تريد حذف ${ids.length} سجل؟`)) return;
 
   const selectedRecords = DB.records.filter(r=>ids.includes(r._id));
